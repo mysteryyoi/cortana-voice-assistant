@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CORTANA</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --cy:#57d6ff; --vi:#8a63ff; --bg:#05070f; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; }
+  body { background:radial-gradient(ellipse at 50% 32%, #0a1226 0%, var(--bg) 68%);
+         color:#bfe6ff; font-family:"Segoe UI", system-ui, sans-serif;
+         height:100vh; display:flex; flex-direction:column; overflow:hidden; }
+  #stage { flex:1; position:relative; min-height:0; }
+  #gl { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  /* holographic scanlines + flicker over the render */
+  #scan { position:absolute; inset:0; pointer-events:none; mix-blend-mode:screen;
+          background:repeating-linear-gradient(0deg, #57d6ff10 0px, #57d6ff10 1px,
+                    transparent 2px, transparent 4px);
+          animation:flick 5.5s infinite; opacity:.5; }
+  @keyframes flick { 0%,97%,100%{opacity:.5} 98%{opacity:.28} 99%{opacity:.6} }
+  #vig { position:absolute; inset:0; pointer-events:none;
+         box-shadow:inset 0 0 240px 40px #04060ccc; }
+  #hud { position:absolute; top:14px; left:50%; transform:translateX(-50%);
+         font-size:11px; letter-spacing:.35em; color:#5f9fc9; text-transform:uppercase; }
+  #state { position:absolute; bottom:10px; left:50%; transform:translateX(-50%);
+           font-size:12px; letter-spacing:.2em; color:#6fc3e8; opacity:.85; }
+  #dock { padding:10px 16px 16px; max-width:880px; width:100%; margin:0 auto; }
+  #log { max-height:150px; overflow-y:auto; font-size:13.5px; line-height:1.55;
+         padding:4px 6px; margin-bottom:10px; scrollbar-width:thin; }
+  #log .u { color:#8fb7d1; } #log .c { color:#aee6ff; }
+  #log .meta { color:#4f7c99; font-size:11px; }
+  #row { display:flex; gap:8px; }
+  #inp { flex:1; background:#0b1322; border:1px solid #1d3350; color:#d7f0ff;
+         border-radius:8px; padding:10px 14px; font-size:14px; outline:none; }
+  #inp:focus { border-color:#2c5f8a; }
+  button { background:#10203a; color:#9fd8f5; border:1px solid #234a70;
+           border-radius:8px; padding:10px 16px; font-size:14px; cursor:pointer; }
+  button:hover { background:#16304f; }
+  #mic.rec { background:#3d1020; border-color:#a03050; color:#ff9db4;
+             box-shadow:0 0 14px #a0305088; }
+  #boot { position:absolute; inset:0; display:flex; align-items:center;
+          justify-content:center; text-align:center; padding:20px;
+          background:#05070fdd; z-index:5; font-size:13px; letter-spacing:.2em;
+          color:#6fc3e8; text-transform:uppercase; transition:opacity .8s;
+          white-space:pre-wrap; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/static/vendor/three.module.js",
+  "three/addons/": "/static/vendor/jsm/"
+}}
+</script>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="gl"></canvas>
+    <div id="scan"></div>
+    <div id="vig"></div>
+    <div id="hud">CTN 0452-9 &middot; ONLINE</div>
+    <div id="state">booting</div>
+    <div id="boot">waking her up &hellip;</div>
+  </div>
+  <div id="dock">
+    <div id="log"></div>
+    <div id="row">
+      <input id="inp" placeholder="Talk to her, or hit the mic&hellip;" autocomplete="off">
+      <button id="send">Send</button>
+      <button id="mic" title="toggle voice input">&#127908;</button>
+    </div>
+  </div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { VRMLoaderPlugin, VRMUtils } from '/static/vendor/three-vrm.module.js';
+
+const boot = document.getElementById('boot');
+const showErr = m => { boot.style.opacity = 1; boot.textContent = "ERROR\n\n" + m; };
+window.addEventListener('error', e => showErr(e.message + "\n" + (e.filename||'')));
+window.addEventListener('unhandledrejection', e => showErr('' + (e.reason?.message || e.reason)));
+
+/* ------------------------------------------------ three scene ------------ */
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, alpha:true, antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.35;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 20);
+
+function resize() {
+  const s = document.getElementById('stage');
+  const w = s.clientWidth, h = s.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+/* blue holographic lighting */
+scene.add(new THREE.AmbientLight(0x6f9fd6, 1.3));
+scene.add(new THREE.HemisphereLight(0x7fd2ff, 0x0a1430, 1.6));
+const key = new THREE.DirectionalLight(0xbfe6ff, 2.6); key.position.set(1, 1.6, 2.2); scene.add(key);
+const rim = new THREE.DirectionalLight(0x5a7cff, 3.2); rim.position.set(-2, 1.2, -1.6); scene.add(rim);
+const fill = new THREE.PointLight(0x8fe0ff, 7, 9); fill.position.set(0, 1.4, 1.5); scene.add(fill);
+
+const STATE = {
+  idle:      { tint:0.55, sway:1.0, light:1.0 },
+  listening: { tint:0.85, sway:1.4, light:1.25 },
+  thinking:  { tint:0.75, sway:2.2, light:1.1 },
+  speaking:  { tint:1.0,  sway:1.2, light:1.4 },
+};
+let state = 'idle';
+
+/* ------------------------------------------------ VRM load --------------- */
+let vrm = null, headBone = null, spineBone = null, neckBone = null;
+let mood = 'neutral';            /* set from each reply; drives face + posture */
+const MOOD_EXPR = {              /* VRM expression weights per mood */
+  happy:     { happy: .50 },
+  annoyed:   { angry: .35 },
+  sad:       { sad: .45 },
+  surprised: { surprised: .55 },
+  neutral:   { relaxed: .15 },
+};
+const loader = new GLTFLoader();
+loader.register(parser => new VRMLoaderPlugin(parser));
+
+function holoify(root) {
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    o.frustumCulled = false;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      try {
+        m.transparent = true;
+        if (m.opacity === undefined || m.opacity >= 1) m.opacity = 0.94;
+        /* holograms glow from within — emissive self-illumination is the look */
+        if (m.emissive !== undefined) {
+          m.emissive = new THREE.Color(0x1e3fa8); m.emissiveIntensity = 0.95;
+        }
+        /* classic Cortana palette: skin toward luminous blue, darker parts
+           (hair/clothes) drift violet — lerp keeps their relative shading */
+        if (m.color && m.color.isColor) {
+          const lum = (m.color.r + m.color.g + m.color.b) / 3;
+          m.color.lerp(new THREE.Color(lum > 0.5 ? 0x54b8ff : 0x6a3fe8), 0.62);
+        }
+      } catch (e) {}
+    }
+  });
+}
+
+loader.load('/static/models/cortana.vrm', (gltf) => {
+  vrm = gltf.userData.vrm;
+  try { VRMUtils.removeUnnecessaryVertices?.(vrm.scene); } catch (e) {}
+  try { VRMUtils.removeUnnecessaryJoints?.(vrm.scene); } catch (e) {}
+  try { VRMUtils.combineSkeletons?.(vrm.scene); } catch (e) {}
+  holoify(vrm.scene);
+  scene.add(vrm.scene);
+  headBone = vrm.humanoid?.getNormalizedBoneNode('head');
+
+  /* out of the T-pose: arms relaxed at her sides, slight elbow bend
+     (left arm points +X, so NEGATIVE z-rotation swings it down) */
+  const H = n => vrm.humanoid?.getNormalizedBoneNode(n);
+  if (H('leftUpperArm'))  H('leftUpperArm').rotation.z  = -1.10;
+  if (H('rightUpperArm')) H('rightUpperArm').rotation.z =  1.10;
+  if (H('leftLowerArm'))  H('leftLowerArm').rotation.z  = -0.25;
+  if (H('rightLowerArm')) H('rightLowerArm').rotation.z =  0.25;
+  spineBone = H('spine'); neckBone = H('neck');
+
+  /* frame the camera on head and shoulders */
+  const box = new THREE.Box3().setFromObject(vrm.scene);
+  const headY = headBone ? headBone.getWorldPosition(new THREE.Vector3()).y
+                         : box.max.y - (box.max.y - box.min.y) * 0.12;
+  camera.fov = 28; camera.updateProjectionMatrix();
+  camera.position.set(0, headY - 0.04, 1.28);
+  camera.lookAt(0, headY - 0.07, 0);
+  fill.position.set(0, headY, 1.2);
+
+  if (vrm.lookAt) { lookTarget.position.set(0, headY, 3); vrm.lookAt.target = lookTarget; }
+  vrmReady = true; maybeHideBoot();
+}, undefined, (err) => showErr('VRM load failed: ' + (err?.message || err)));
+
+const lookTarget = new THREE.Object3D(); scene.add(lookTarget);
+
+/* ------------------------------------------------ audio ------------------ */
+const AC = new (window.AudioContext || webkitAudioContext)();
+const analyser = AC.createAnalyser(); analyser.fftSize = 512; analyser.connect(AC.destination);
+const abuf = new Uint8Array(analyser.frequencyBinCount);
+let micAn = null, level = 0;
+
+function readLevel() {
+  const a = (state === 'listening' && micAn) ? micAn : { an: analyser, buf: abuf };
+  a.an.getByteTimeDomainData(a.buf);
+  let s = 0; for (const v of a.buf) s += (v - 128) * (v - 128);
+  level = level * 0.7 + Math.min(1, Math.sqrt(s / a.buf.length) / 30) * 0.3;
+}
+
+async function playB64(b64) {
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const audio = await AC.decodeAudioData(bytes.buffer);
+  const src = AC.createBufferSource(); src.buffer = audio; src.connect(analyser);
+  setState('speaking');
+  return new Promise(res => { src.onended = () => { setState('idle'); res(); }; src.start(); });
+}
+
+/* ------------------------------------------------ render loop ------------ */
+const clock = new THREE.Clock();
+let nextBlink = 2, blink = 0;
+
+function tick() {
+  const dt = clock.getDelta(), t = clock.elapsedTime;
+  readLevel();
+  const cfg = STATE[state];
+  fill.intensity = 6 * cfg.light + Math.sin(t * 6) * (state === 'thinking' ? 1.4 : 0.3);
+
+  if (vrm) {
+    /* idle breathing / sway */
+    if (headBone) {
+      headBone.rotation.y = Math.sin(t * 0.7 * cfg.sway) * 0.06;
+      headBone.rotation.x = Math.sin(t * 0.9) * 0.03 + (state === 'listening' ? 0.05 : 0);
+    }
+    vrm.scene.position.y = Math.sin(t * 1.1) * 0.004;
+
+    const em = vrm.expressionManager;
+    if (em) {
+      /* lip-sync: mouth opens with audio while speaking */
+      const mouth = state === 'speaking' ? Math.min(1, level * 1.7) : 0;
+      em.setValue('aa', mouth);
+      em.setValue('ih', mouth * 0.25);
+      /* auto-blink */
+      nextBlink -= dt;
+      if (nextBlink <= 0) { blink = 1; if (nextBlink < -0.12) { nextBlink = 2.5 + Math.random() * 3.5; blink = 0; } }
+      em.setValue('blink', blink);
+      /* mood-driven face: fades in while speaking, eases back to neutral */
+      const active = (state === 'speaking' || state === 'thinking') ? 1 : 0.35;
+      for (const name of ['happy','angry','sad','surprised','relaxed']) em.setValue(name, 0);
+      for (const [name, w] of Object.entries(MOOD_EXPR[mood] || MOOD_EXPR.neutral))
+        em.setValue(name, w * active);
+    }
+    /* mood-driven body language */
+    if (spineBone) {
+      const lean = { happy:.03, surprised:-.05, sad:.06, annoyed:.02, neutral:0 }[mood] || 0;
+      spineBone.rotation.x = lean + Math.sin(t * 0.8) * 0.006;      /* breathe */
+      spineBone.rotation.z = mood === 'annoyed' ? Math.sin(t * .5) * .02 : 0;
+    }
+    if (neckBone) {
+      neckBone.rotation.x = (state === 'speaking' ? level * 0.10 : 0)   /* nod with speech */
+                          + (mood === 'sad' ? 0.08 : 0);
+      neckBone.rotation.z = mood === 'happy' ? Math.sin(t * 1.3) * .04  /* happy tilt */
+                          : (mood === 'annoyed' ? .05 : 0);
+    }
+    /* eyes drift */
+    lookTarget.position.x = Math.sin(t * 0.3) * 0.6;
+    vrm.update(dt);
+  }
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+/* ------------------------------------------------ UI --------------------- */
+const logEl = document.getElementById('log'), inp = document.getElementById('inp'),
+      stateEl = document.getElementById('state');
+const say = (cls, who, text) => {
+  logEl.insertAdjacentHTML('beforeend',
+    `<div class="${cls}"><b>${who}</b> ${(''+text).replace(/</g,'&lt;')}</div>`);
+  logEl.scrollTop = logEl.scrollHeight;
+};
+window.setState = function(s) {
+  state = s;
+  stateEl.textContent = ({idle:'standing by', listening:'listening',
+    thinking:'thinking', speaking:'speaking'})[s] || s;
+};
+const setState = window.setState;
+
+async function sendText() {
+  const text = inp.value.trim(); if (!text) return;
+  inp.value = ''; say('u', 'You:', text); setState('thinking');
+  try {
+    const d = await (await fetch('/api/chat', { method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text }) })).json();
+    mood = d.mood || 'neutral';
+    say('c', 'Cortana:', d.reply);
+    if (d.sources?.length) say('meta', '', 'data banks: ' + d.sources.map(s=>s.source).join(', '));
+    if (d.audio_b64) await playB64(d.audio_b64); else setState('idle');
+  } catch (e) { say('meta', '', 'link error: ' + e.message); setState('idle'); }
+}
+document.getElementById('send').onclick = sendText;
+inp.addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
+
+let rec = null, chunks = [];
+document.getElementById('mic').onclick = async () => {
+  const btn = document.getElementById('mic');
+  if (AC.state === 'suspended') AC.resume();
+  if (rec && rec.state === 'recording') { rec.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio:true });
+    const an = AC.createAnalyser(); an.fftSize = 512;
+    AC.createMediaStreamSource(stream).connect(an);
+    micAn = { an, buf: new Uint8Array(an.frequencyBinCount) };
+    rec = new MediaRecorder(stream, { mimeType:'audio/webm;codecs=opus' }); chunks = [];
+    rec.ondataavailable = e => chunks.push(e.data);
+    rec.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop()); micAn = null;
+      btn.classList.remove('rec'); setState('thinking');
+      const fd = new FormData();
+      fd.append('audio', new Blob(chunks, { type:'audio/webm' }), 'in.webm');
+      try {
+        const d = await (await fetch('/api/voice', { method:'POST', body:fd })).json();
+        if (!d.transcript) { say('meta','','(heard nothing)'); setState('idle'); return; }
+        mood = d.mood || 'neutral';
+        say('u', 'You:', d.transcript); say('c', 'Cortana:', d.reply);
+        if (d.sources?.length) say('meta','','data banks: ' + d.sources.map(s=>s.source).join(', '));
+        if (d.audio_b64) await playB64(d.audio_b64); else setState('idle');
+      } catch (e) { say('meta','','link error: ' + e.message); setState('idle'); }
+    };
+    rec.start(); btn.classList.add('rec'); setState('listening');
+  } catch (e) { say('meta', '', 'mic unavailable: ' + e.message); }
+};
+
+/* ------------------------------------------------ boot ------------------- */
+let vrmReady = false, backendReady = false;
+function maybeHideBoot() {
+  if (vrmReady && backendReady) {
+    boot.style.opacity = 0; setTimeout(() => boot.remove(), 900); setState('idle');
+  }
+}
+(async () => {
+  try {
+    await fetch('/api/warmup', { method:'POST' });
+    const s = await (await fetch('/api/status')).json();
+    say('meta', '', `online — brain: ${s.model}, data banks: ${s.knowledge_chunks} chunks, memories: ${s.memories}`);
+    backendReady = true; maybeHideBoot();
+  } catch (e) { showErr('backend unreachable: ' + e.message); }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+# ---- upstream clones (install separately; see README) ----
+parler-tts/
+dataspeech/
+
+# ---- training data and derived artifacts ----
+# Source audio is copyrighted game dialogue and is NOT redistributable.
+# The pipeline regenerates everything under out/ from your own audio.
+out/
+data 1/
+data 2/
+*.mp3
+*.wav
+*.flac
+*.zip
+
+# ---- personal data ----
+firebase_testers.csv
+
+# ---- third-party 3D asset (supply your own VRM; see README) ----
+app/static/models/
+
+# ---- model weights ----
+*.safetensors
+*.pt
+*.bin
+*.ckpt
+
+# ---- python ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# ---- local ----
+*.log
+.DS_Store
+Thumbs.db
+
+# ---- raw transcripts (copyrighted game dialogue) ----
+data 1
+data 2
+data 1.*
+data 2.*
+
+# ---- unreferenced cached font ----
+*.woff2
+
+# ---- editor / tooling ----
+.idea/
+.claude/
