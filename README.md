@@ -121,5 +121,8 @@ and ears warm up.
 
 ## License
 
-The code here is mine to share; the voice, the audio and the character are not.
-Use this on material you have the rights to.
+The code here is MIT licensed — see [LICENSE](LICENSE). Use it freely; keep the
+copyright notice.
+
+The voice, the audio and the character are not mine to license. Halo and Cortana
+are trademarks of Microsoft; run this on material you have the rights to.
